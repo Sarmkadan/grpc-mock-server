@@ -1,4 +1,5 @@
 using Grpc.Core;
+using Microsoft.Extensions.Logging;
 
 namespace GrpcMockServer;
 
@@ -16,6 +17,9 @@ internal sealed class StubRegistry
 
     /// <summary>Status returned when no stub matches an incoming call.</summary>
     public Status UnmatchedStatus { get; set; } = new(StatusCode.Unimplemented, "no stub matched");
+
+    /// <summary>Receives matcher exceptions thrown during <see cref="FindMatch"/>; null disables that logging.</summary>
+    public ILogger? Logger { get; set; }
 
     /// <summary>Snapshot of every registered method, keyed by full method name.</summary>
     public IReadOnlyDictionary<string, (MethodType Type, Type RequestType, Type ResponseType)> Methods
@@ -119,20 +123,35 @@ internal sealed class StubRegistry
 
     /// <summary>
     /// Finds the first stub for the method whose <see cref="StubDefinition.Matches"/> accepts the call.
-    /// A matched stub with a <see cref="StubDefinition.RemainingTimes"/> count is decremented, and
-    /// removed when the count reaches zero.
+    /// Matchers run outside the registry lock, so a slow or throwing predicate does not block concurrent calls.
+    /// A matcher that throws counts as a non-match for its stub; the exception is logged through
+    /// <see cref="Logger"/> and the next stub is tried. A matched stub with a <see cref="StubDefinition.RemainingTimes"/>
+    /// count is decremented, and removed when the count reaches zero.
     /// </summary>
     /// <param name="fullMethodName">Full gRPC method name.</param>
     /// <param name="request">Request message, or null for a streaming call that has not read one yet.</param>
     /// <param name="headers">Request headers.</param>
+    /// <param name="matcherErrors">Optional list that receives one entry per matcher exception, naming the exception type and the stub's matchers.</param>
     /// <returns>The matched stub, or <see langword="null"/> if nothing matched.</returns>
-    public StubDefinition? FindMatch(string fullMethodName, object? request, Metadata headers)
+    public StubDefinition? FindMatch(string fullMethodName, object? request, Metadata headers, List<string>? matcherErrors = null)
     {
+        List<StubDefinition> candidates;
         lock (_lock)
         {
-            foreach (var stub in OrderedStubsLocked(fullMethodName))
+            candidates = OrderedStubsLocked(fullMethodName).Where(s => s.RemainingTimes is not <= 0).ToList();
+        }
+
+        foreach (var stub in candidates)
+        {
+            if (!TryMatch(stub, fullMethodName, request, headers, matcherErrors))
             {
-                if (stub.RemainingTimes is <= 0 || !stub.Matches(request, headers))
+                continue;
+            }
+
+            lock (_lock)
+            {
+                // The matchers ran unlocked, so another call may have used up or cleared this stub meanwhile.
+                if (!_stubs.Contains(stub) || stub.RemainingTimes is <= 0)
                 {
                     continue;
                 }
@@ -151,6 +170,43 @@ internal sealed class StubRegistry
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Returns <see cref="UnmatchedStatus"/>, with the matcher exceptions collected by <see cref="FindMatch"/>
+    /// appended to its detail so a test sees why a call fell through.
+    /// </summary>
+    /// <param name="matcherErrors">Entries collected during matching; may be empty.</param>
+    /// <returns><see cref="UnmatchedStatus"/> unchanged when there are no entries.</returns>
+    public Status UnmatchedStatusFor(IReadOnlyList<string> matcherErrors)
+    {
+        if (matcherErrors.Count == 0)
+        {
+            return UnmatchedStatus;
+        }
+
+        return new Status(
+            UnmatchedStatus.StatusCode,
+            $"{UnmatchedStatus.Detail} (matcher exceptions: {string.Join("; ", matcherErrors)})");
+    }
+
+    private bool TryMatch(StubDefinition stub, string fullMethodName, object? request, Metadata headers, List<string>? matcherErrors)
+    {
+        try
+        {
+            return stub.Matches(request, headers);
+        }
+        catch (Exception exception)
+        {
+            var matchers = string.Join(", ", stub.MatcherDescriptions);
+            Logger?.LogWarning(
+                exception,
+                "A matcher for {Method} threw; the stub is treated as non-matching. Matchers: {Matchers}",
+                fullMethodName,
+                matchers);
+            matcherErrors?.Add($"{exception.GetType().Name} in [{matchers}]");
+            return false;
+        }
     }
 
     /// <summary>Removes all stub definitions. Registered methods are kept.</summary>

@@ -217,6 +217,70 @@ public class StubRegistryTests
         Assert.Contains(Method, registry.Methods.Keys);
     }
 
+    [Fact]
+    public void FindMatch_ThrowingPredicateOnHigherPriority_FallsThroughToLowerStub()
+    {
+        var registry = new StubRegistry();
+        var mock = new GrpcMockBuilder(registry);
+        mock.ForUnary<StringValue, StringValue>(Method)
+            .When(RequestMatcher.Where<StringValue>("throws", _ => throw new NullReferenceException()))
+            .WithPriority(10)
+            .Respond(new StringValue { Value = "throws" });
+        mock.ForUnary<StringValue, StringValue>(Method)
+            .When(RequestMatcher.Where<StringValue>("fallback", _ => true))
+            .Respond(new StringValue { Value = "fallback" });
+        var matcherErrors = new List<string>();
+
+        var result = registry.FindMatch(Method, Req("a"), new Metadata(), matcherErrors);
+
+        Assert.Equal("fallback", Label(result));
+        Assert.Single(matcherErrors);
+    }
+
+    [Fact]
+    public void UnmatchedStatusFor_MatcherThrew_DetailNamesExceptionType()
+    {
+        var registry = new StubRegistry();
+        var mock = new GrpcMockBuilder(registry);
+        mock.ForUnary<StringValue, StringValue>(Method)
+            .When(RequestMatcher.Where<StringValue>("throws", _ => throw new NullReferenceException()))
+            .Respond(new StringValue { Value = "throws" });
+        var matcherErrors = new List<string>();
+
+        var result = registry.FindMatch(Method, Req("a"), new Metadata(), matcherErrors);
+        var status = registry.UnmatchedStatusFor(matcherErrors);
+
+        Assert.Null(result);
+        Assert.Equal(StatusCode.Unimplemented, status.StatusCode);
+        Assert.Contains(nameof(NullReferenceException), status.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FindMatch_TimesOneConcurrentCalls_ExactlyOneMatches()
+    {
+        var registry = new StubRegistry();
+        var mock = new GrpcMockBuilder(registry);
+        mock.ForUnary<StringValue, StringValue>(Method)
+            .When(RequestMatcher.Where<StringValue>("once", _ => true))
+            .Times(1)
+            .Respond(new StringValue { Value = "once" });
+
+        using var gate = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 100)
+            .Select(_ => Task.Run(() =>
+            {
+                gate.Wait();
+                return registry.FindMatch(Method, Req("a"), new Metadata());
+            }))
+            .ToArray();
+
+        gate.Set();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.Single(results, r => r is not null);
+        Assert.Empty(registry.GetStubs(Method));
+    }
+
     private static StringValue Req(string value) => new() { Value = value };
 
     /// <summary>Returns the matcher label of a stub, or a placeholder so failures print something readable.</summary>

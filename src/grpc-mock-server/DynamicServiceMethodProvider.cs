@@ -76,12 +76,14 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
         return async (_, request, context) =>
         {
             var headers = context.RequestHeaders;
-            var stub = _registry.FindMatch(fullMethodName, request, headers);
+            var matcherErrors = new List<string>();
+            var stub = _registry.FindMatch(fullMethodName, request, headers, matcherErrors);
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, request, headers, _registry.UnmatchedStatus, matched: false);
-                throw new RpcException(_registry.UnmatchedStatus);
+                var unmatched = _registry.UnmatchedStatusFor(matcherErrors);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, unmatched, matched: false);
+                throw new RpcException(unmatched);
             }
 
             var status = new Status(StatusCode.Unknown, string.Empty);
@@ -128,12 +130,14 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
         return async (_, request, responseStream, context) =>
         {
             var headers = context.RequestHeaders;
-            var stub = _registry.FindMatch(fullMethodName, request, headers);
+            var matcherErrors = new List<string>();
+            var stub = _registry.FindMatch(fullMethodName, request, headers, matcherErrors);
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, request, headers, _registry.UnmatchedStatus, matched: false);
-                throw new RpcException(_registry.UnmatchedStatus);
+                var unmatched = _registry.UnmatchedStatusFor(matcherErrors);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, unmatched, matched: false);
+                throw new RpcException(unmatched);
             }
 
             var status = new Status(StatusCode.Unknown, string.Empty);
@@ -189,12 +193,14 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
             }
 
             var firstMessage = requests.Count > 0 ? requests[0] : null;
-            var stub = _registry.FindMatch(fullMethodName, firstMessage, headers);
+            var matcherErrors = new List<string>();
+            var stub = _registry.FindMatch(fullMethodName, firstMessage, headers, matcherErrors);
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, firstMessage, headers, _registry.UnmatchedStatus, matched: false);
-                throw new RpcException(_registry.UnmatchedStatus);
+                var unmatched = _registry.UnmatchedStatusFor(matcherErrors);
+                RecordCall<TRequest>(fullMethodName, methodType, firstMessage, headers, unmatched, matched: false);
+                throw new RpcException(unmatched);
             }
 
             var status = new Status(StatusCode.Unknown, string.Empty);
@@ -249,12 +255,14 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
 
             // Duplex stubs match on headers only. The request stream is not read before matching, so a
             // handler may write its first message before it reads any request (server-first protocols).
-            var stub = _registry.FindMatch(fullMethodName, null, headers);
+            var matcherErrors = new List<string>();
+            var stub = _registry.FindMatch(fullMethodName, null, headers, matcherErrors);
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, Array.Empty<TRequest>(), headers, _registry.UnmatchedStatus, matched: false);
-                throw new RpcException(_registry.UnmatchedStatus);
+                var unmatched = _registry.UnmatchedStatusFor(matcherErrors);
+                RecordCall<TRequest>(fullMethodName, methodType, Array.Empty<TRequest>(), headers, unmatched, matched: false);
+                throw new RpcException(unmatched);
             }
 
             var status = new Status(StatusCode.Unknown, string.Empty);

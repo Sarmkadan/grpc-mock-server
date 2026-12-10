@@ -102,7 +102,10 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
         options.Validate();
         options = options.Clone();
 
-        var registry = new StubRegistry();
+        var registry = new StubRegistry
+        {
+            Logger = options.LoggerFactory?.CreateLogger<StubRegistry>(),
+        };
         var log = new RequestLog(options.MaxRecordedCalls);
 
         configure(new GrpcMockBuilder(registry));
