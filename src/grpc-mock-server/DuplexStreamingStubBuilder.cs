@@ -9,8 +9,8 @@ namespace GrpcMockServer;
 /// </summary>
 /// <remarks>
 /// Duplex handlers receive the request stream reader directly, so request matchers (<c>When(...)</c>) cannot be
-/// evaluated against the stream without consuming it. The binder peeks only the first message to decide whether
-/// the stub matches, which makes <c>When(...)</c> on duplex stubs unsupported: calling it throws
+/// evaluated against the stream without consuming it. The binder matches on headers only and never reads the
+/// stream before the handler runs, which makes <c>When(...)</c> on duplex stubs unsupported: calling it throws
 /// <see cref="NotSupportedException"/>. Use <c>WithHeader(...)</c> to route duplex calls instead.
 /// </remarks>
 /// <typeparam name="TRequest">Request message type.</typeparam>

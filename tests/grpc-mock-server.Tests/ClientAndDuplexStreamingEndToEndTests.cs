@@ -196,6 +196,33 @@ public class ClientAndDuplexStreamingEndToEndTests
     }
 
     [Fact]
+    public async Task Handle_ServerWritesFirst_ClientReadsBeforeWriting()
+    {
+        await using var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForDuplexStreaming<StringValue, StringValue>(TestMethods.EchoStreamFullName)
+            .Handle(async (requests, responses, context) =>
+            {
+                await responses.WriteAsync(new StringValue { Value = "greeting" });
+                await foreach (var _ in requests.ReadAllAsync(context.CancellationToken))
+                {
+                }
+            }));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var call = server.CreateCallInvoker().AsyncDuplexStreamingCall(
+            TestMethods.EchoStream, null, new CallOptions(cancellationToken: cts.Token));
+
+        Assert.True(await call.ResponseStream.MoveNext(cts.Token));
+        Assert.Equal("greeting", call.ResponseStream.Current.Value);
+
+        await call.RequestStream.WriteAsync(new StringValue { Value = "a" });
+        await call.RequestStream.CompleteAsync();
+
+        Assert.False(await call.ResponseStream.MoveNext(cts.Token));
+        Assert.Equal(StatusCode.OK, call.GetStatus().StatusCode);
+    }
+
+    [Fact]
     public async Task Fail_Status_ClientGetsStatusOnFirstRead()
     {
         await using var server = await GrpcMockServer.StartAsync(mock => mock
@@ -205,8 +232,6 @@ public class ClientAndDuplexStreamingEndToEndTests
         using var cts = Deadline();
         using var call = server.CreateCallInvoker().AsyncDuplexStreamingCall(
             TestMethods.EchoStream, null, new CallOptions(cancellationToken: cts.Token));
-
-        await call.RequestStream.WriteAsync(new StringValue { Value = "a" });
 
         var ex = await Assert.ThrowsAsync<RpcException>(() => call.ResponseStream.MoveNext(cts.Token));
 

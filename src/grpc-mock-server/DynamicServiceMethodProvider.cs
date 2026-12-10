@@ -247,43 +247,49 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
         {
             var headers = context.RequestHeaders;
 
-            // For duplex streaming, read the first message or pass null for initial match.
-            TRequest? firstMessage = null;
-            if (await requestStream.MoveNext(context.CancellationToken))
-            {
-                firstMessage = requestStream.Current;
-            }
-
-            var stub = _registry.FindMatch(fullMethodName, firstMessage, headers);
+            // Duplex stubs match on headers only. The request stream is not read before matching, so a
+            // handler may write its first message before it reads any request (server-first protocols).
+            var stub = _registry.FindMatch(fullMethodName, null, headers);
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, firstMessage, _registry.UnmatchedStatus, matched: false);
+                RecordCall<TRequest>(fullMethodName, methodType, Array.Empty<TRequest>(), headers, _registry.UnmatchedStatus, matched: false);
                 throw new RpcException(_registry.UnmatchedStatus);
             }
 
-            if (stub.Delay > TimeSpan.Zero)
+            var status = new Status(StatusCode.Unknown, string.Empty);
+            try
             {
-                await Task.Delay(stub.Delay, context.CancellationToken);
-            }
+                if (stub.Delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(stub.Delay, context.CancellationToken);
+                }
 
-            if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                {
+                    await context.WriteResponseHeadersAsync(responseHeaders);
+                }
+
+                foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+                {
+                    context.ResponseTrailers.Add(trailer);
+                }
+
+                var handler = (DuplexStreamingHandler<TRequest, TResponse>)stub.Handler;
+                await handler(requestStream, responseStream, context);
+
+                status = new Status(StatusCode.OK, string.Empty);
+            }
+            catch (Exception exception)
             {
-                await context.WriteResponseHeadersAsync(responseHeaders);
+                status = ToFailureStatus(exception, context.CancellationToken);
+                throw;
             }
-
-            foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+            finally
             {
-                context.ResponseTrailers.Add(trailer);
+                // The handler reads the raw stream, so no request payloads are recorded for duplex calls.
+                RecordCall<TRequest>(fullMethodName, methodType, Array.Empty<TRequest>(), headers, status, matched: true);
             }
-
-            var handler = (DuplexStreamingHandler<TRequest, TResponse>)stub.Handler;
-
-            // Wrap the stream so the handler sees the first message we already consumed.
-            var wrappedStream = new PrependedStreamReader<TRequest>(firstMessage, requestStream);
-            await handler(wrappedStream, responseStream, context);
-
-            RecordCall<TRequest>(fullMethodName, methodType, firstMessage, new Status(StatusCode.OK, string.Empty), matched: true);
         };
     }
 
@@ -330,44 +336,5 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
             status,
             matched,
             DateTimeOffset.UtcNow));
-    }
-
-    /// <summary>
-    /// Wraps an <see cref="IAsyncStreamReader{T}"/> to prepend a message that was already
-    /// consumed for stub matching in client/duplex streaming scenarios.
-    /// </summary>
-    private sealed class PrependedStreamReader<T> : IAsyncStreamReader<T>
-    {
-        private readonly IAsyncStreamReader<T> _inner;
-        private T? _prepended;
-        private bool _prependConsumed;
-
-        public PrependedStreamReader(T? prepended, IAsyncStreamReader<T> inner)
-        {
-            _prepended = prepended;
-            _prependConsumed = prepended is null;
-            _inner = inner;
-        }
-
-        public T Current { get; private set; } = default!;
-
-        public async Task<bool> MoveNext(CancellationToken cancellationToken)
-        {
-            if (!_prependConsumed)
-            {
-                _prependConsumed = true;
-                Current = _prepended!;
-                _prepended = default;
-                return true;
-            }
-
-            if (await _inner.MoveNext(cancellationToken))
-            {
-                Current = _inner.Current;
-                return true;
-            }
-
-            return false;
-        }
     }
 }
