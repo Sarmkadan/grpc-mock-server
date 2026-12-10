@@ -156,6 +156,51 @@ public class ServerLifecycleTests
     }
 
     [Fact]
+    public async Task CreateChannel_ParallelCalls_NoException()
+    {
+        // Arrange: create a server and spawn 50 parallel CreateChannel calls
+        var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForUnary<StringValue, StringValue>(_getFullName)
+            .Respond(new StringValue { Value = "OK" }));
+
+        var tasks = Enumerable.Range(0, 50)
+            .Select(_ => Task.Run(() => server.CreateChannel()))
+            .ToList();
+
+        await Task.WhenAll(tasks);
+
+        // Act & Assert: no exception should be thrown during parallel channel creation
+        await server.DisposeAsync();
+
+        // After disposal, each channel should throw ObjectDisposedException when used
+        foreach (var task in tasks)
+        {
+            var ch = await task;
+            var ex = Record.Exception(() => ch.CreateCallInvoker());
+            // Channel creation after disposal should throw ObjectDisposedException
+            Assert.NotNull(ex);
+            Assert.IsType<ObjectDisposedException>(ex);
+        }
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ConcurrentCalls_BothComplete()
+    {
+        // Arrange: create a server
+        var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForUnary<StringValue, StringValue>(_getFullName)
+            .Respond(new StringValue { Value = "OK" }));
+
+        // Act: call DisposeAsync concurrently twice
+        var firstTask = Task.Run(server.DisposeAsync);
+        var secondTask = Task.Run(server.DisposeAsync);
+
+        // Assert: both calls complete without throwing
+        await firstTask;
+        await secondTask;
+    }
+
+    [Fact]
     public async Task StartAsync_CancelledToken_ThrowsOperationCanceled()
     {
         using var cts = new CancellationTokenSource();

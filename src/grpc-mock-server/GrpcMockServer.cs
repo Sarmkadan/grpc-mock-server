@@ -37,7 +37,8 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     private readonly WebApplication _app;
     private readonly Uri _baseAddress;
     private readonly List<GrpcChannel> _channels = new();
-    private bool _disposed;
+    private readonly object _channelsLock = new();
+    private int _disposed;
 
     private GrpcMockServer(
         WebApplication app,
@@ -61,7 +62,10 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(GrpcMockServer));
+            }
             return _baseAddress;
         }
     }
@@ -72,7 +76,10 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(GrpcMockServer));
+            }
             return _log;
         }
     }
@@ -182,7 +189,10 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     public void Configure(Action<IGrpcMockBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(GrpcMockServer));
+        }
         var builder = new GrpcMockBuilder(_registry);
         configure(builder);
     }
@@ -193,7 +203,10 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     /// </summary>
     public void Reset()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(GrpcMockServer));
+        }
         _registry.ClearStubs();
         _registry.UnmatchedStatus = _startupUnmatchedStatus;
         _log.Clear();
@@ -207,20 +220,26 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     /// <param name="configureOptions">Optional channel customization.</param>
     public GrpcChannel CreateChannel(Action<GrpcChannelOptions>? configureOptions = null)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        var channelOptions = new GrpcChannelOptions();
-
-        if (_options.UseTestHost)
+        lock (_channelsLock)
         {
-            channelOptions.HttpHandler = _app.GetTestServer().CreateHandler();
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(GrpcMockServer));
+            }
+
+            var channelOptions = new GrpcChannelOptions();
+
+            if (_options.UseTestHost)
+            {
+                channelOptions.HttpHandler = _app.GetTestServer().CreateHandler();
+            }
+
+            configureOptions?.Invoke(channelOptions);
+
+            var channel = GrpcChannel.ForAddress(BaseAddress, channelOptions);
+            _channels.Add(channel);
+            return channel;
         }
-
-        configureOptions?.Invoke(channelOptions);
-
-        var channel = GrpcChannel.ForAddress(BaseAddress, channelOptions);
-        _channels.Add(channel);
-        return channel;
     }
 
     /// <summary>
@@ -229,26 +248,32 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     /// <exception cref="ObjectDisposedException">The server has been disposed.</exception>
     public CallInvoker CreateCallInvoker()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(GrpcMockServer));
+        }
         return CreateChannel().CreateCallInvoker();
     }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
+        List<GrpcChannel> channelsToDispose;
+        lock (_channelsLock)
+        {
+            channelsToDispose = _channels.ToList();
+            _channels.Clear();
+        }
 
-        foreach (var channel in _channels)
+        foreach (var channel in channelsToDispose)
         {
             channel.Dispose();
         }
-
-        _channels.Clear();
 
         await _app.StopAsync();
         await _app.DisposeAsync();
