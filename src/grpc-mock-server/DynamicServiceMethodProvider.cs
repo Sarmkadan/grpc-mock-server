@@ -80,31 +80,43 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, request, _registry.UnmatchedStatus, matched: false);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, _registry.UnmatchedStatus, matched: false);
                 throw new RpcException(_registry.UnmatchedStatus);
             }
 
-            if (stub.Delay > TimeSpan.Zero)
+            var status = new Status(StatusCode.Unknown, string.Empty);
+            try
             {
-                await Task.Delay(stub.Delay, context.CancellationToken);
-            }
+                if (stub.Delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(stub.Delay, context.CancellationToken);
+                }
 
-            if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                {
+                    await context.WriteResponseHeadersAsync(responseHeaders);
+                }
+
+                foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+                {
+                    context.ResponseTrailers.Add(trailer);
+                }
+
+                var handler = (UnaryHandler<TRequest, TResponse>)stub.Handler;
+                var response = await handler(request, context);
+
+                status = new Status(StatusCode.OK, string.Empty);
+                return response;
+            }
+            catch (Exception exception)
             {
-                await context.WriteResponseHeadersAsync(responseHeaders);
+                status = ToFailureStatus(exception, context.CancellationToken);
+                throw;
             }
-
-            foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+            finally
             {
-                context.ResponseTrailers.Add(trailer);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, status, matched: true);
             }
-
-            var handler = (UnaryHandler<TRequest, TResponse>)stub.Handler;
-            var response = await handler(request, context);
-
-            RecordCall<TRequest>(fullMethodName, methodType, request, new Status(StatusCode.OK, string.Empty), matched: true);
-
-            return response;
         };
     }
 
@@ -120,29 +132,42 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, request, _registry.UnmatchedStatus, matched: false);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, _registry.UnmatchedStatus, matched: false);
                 throw new RpcException(_registry.UnmatchedStatus);
             }
 
-            if (stub.Delay > TimeSpan.Zero)
+            var status = new Status(StatusCode.Unknown, string.Empty);
+            try
             {
-                await Task.Delay(stub.Delay, context.CancellationToken);
-            }
+                if (stub.Delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(stub.Delay, context.CancellationToken);
+                }
 
-            if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                {
+                    await context.WriteResponseHeadersAsync(responseHeaders);
+                }
+
+                foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+                {
+                    context.ResponseTrailers.Add(trailer);
+                }
+
+                var handler = (ServerStreamingHandler<TRequest, TResponse>)stub.Handler;
+                await handler(request, responseStream, context);
+
+                status = new Status(StatusCode.OK, string.Empty);
+            }
+            catch (Exception exception)
             {
-                await context.WriteResponseHeadersAsync(responseHeaders);
+                status = ToFailureStatus(exception, context.CancellationToken);
+                throw;
             }
-
-            foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+            finally
             {
-                context.ResponseTrailers.Add(trailer);
+                RecordCall<TRequest>(fullMethodName, methodType, request, headers, status, matched: true);
             }
-
-            var handler = (ServerStreamingHandler<TRequest, TResponse>)stub.Handler;
-            await handler(request, responseStream, context);
-
-            RecordCall<TRequest>(fullMethodName, methodType, request, new Status(StatusCode.OK, string.Empty), matched: true);
         };
     }
 
@@ -168,36 +193,48 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
 
             if (stub is null)
             {
-                RecordCall<TRequest>(fullMethodName, methodType, firstMessage, _registry.UnmatchedStatus, matched: false);
+                RecordCall<TRequest>(fullMethodName, methodType, firstMessage, headers, _registry.UnmatchedStatus, matched: false);
                 throw new RpcException(_registry.UnmatchedStatus);
             }
 
-            if (stub.Delay > TimeSpan.Zero)
+            var status = new Status(StatusCode.Unknown, string.Empty);
+            try
             {
-                await Task.Delay(stub.Delay, context.CancellationToken);
-            }
+                if (stub.Delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(stub.Delay, context.CancellationToken);
+                }
 
-            if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                if (stub.ResponseHeaders is { Count: > 0 } responseHeaders)
+                {
+                    await context.WriteResponseHeadersAsync(responseHeaders);
+                }
+
+                foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+                {
+                    context.ResponseTrailers.Add(trailer);
+                }
+
+                while (await requestStream.MoveNext(context.CancellationToken))
+                {
+                    requests.Add(requestStream.Current);
+                }
+
+                var handler = (ClientStreamingHandler<TRequest, TResponse>)stub.Handler;
+                var response = await handler(requests, context);
+
+                status = new Status(StatusCode.OK, string.Empty);
+                return response;
+            }
+            catch (Exception exception)
             {
-                await context.WriteResponseHeadersAsync(responseHeaders);
+                status = ToFailureStatus(exception, context.CancellationToken);
+                throw;
             }
-
-            foreach (var trailer in stub.ResponseTrailers ?? Metadata.Empty)
+            finally
             {
-                context.ResponseTrailers.Add(trailer);
+                RecordCall(fullMethodName, methodType, requests, headers, status, matched: true);
             }
-
-            while (await requestStream.MoveNext(context.CancellationToken))
-            {
-                requests.Add(requestStream.Current);
-            }
-
-            var handler = (ClientStreamingHandler<TRequest, TResponse>)stub.Handler;
-            var response = await handler(requests, context);
-
-            RecordCall(fullMethodName, methodType, requests, new Status(StatusCode.OK, string.Empty), matched: true);
-
-            return response;
         };
     }
 
@@ -250,13 +287,32 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
         };
     }
 
+    /// <summary>
+    /// Maps an exception thrown by a matched stub to the status recorded for the call. A
+    /// <see cref="RpcException"/> carries its own status; cancellation of the call's token is
+    /// <c>Cancelled</c>; anything else is <c>Unknown</c>.
+    /// </summary>
+    private static Status ToFailureStatus(Exception exception, CancellationToken callCancellationToken) => exception switch
+    {
+        RpcException rpcException => rpcException.Status,
+        OperationCanceledException when callCancellationToken.IsCancellationRequested
+            => new Status(StatusCode.Cancelled, string.Empty),
+        _ => new Status(StatusCode.Unknown, string.Empty),
+    };
+
+    private void RecordCall<TRequest>(string fullMethodName, MethodType methodType, TRequest? request, Metadata headers, Status status, bool matched)
+        where TRequest : class, IMessage<TRequest>, new()
+    {
+        RecordCall(fullMethodName, methodType, request is null ? Array.Empty<TRequest>() : new[] { request }, headers, status, matched);
+    }
+
     private void RecordCall<TRequest>(string fullMethodName, MethodType methodType, TRequest? request, Status status, bool matched)
         where TRequest : class, IMessage<TRequest>, new()
     {
-        RecordCall(fullMethodName, methodType, request is null ? Array.Empty<TRequest>() : new[] { request }, status, matched);
+        RecordCall<TRequest>(fullMethodName, methodType, request, new Metadata(), status, matched);
     }
 
-    private void RecordCall<TRequest>(string fullMethodName, MethodType methodType, IReadOnlyList<TRequest> requests, Status status, bool matched)
+    private void RecordCall<TRequest>(string fullMethodName, MethodType methodType, IReadOnlyList<TRequest> requests, Metadata headers, Status status, bool matched)
         where TRequest : class, IMessage<TRequest>, new()
     {
         if (!_options.RecordRequests)
@@ -269,7 +325,7 @@ internal sealed class DynamicServiceMethodProvider : IServiceMethodProvider<Mock
         _log.Record(new RecordedCall(
             fullMethodName,
             methodType,
-            new Metadata(),
+            headers,
             payloads.AsReadOnly(),
             status,
             matched,
