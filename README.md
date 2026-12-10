@@ -429,8 +429,9 @@ public sealed class UserLookupTests : IClassFixture<UserServiceFixture>, IDispos
 }
 ```
 
-`Reset` removes every stub and clears the request log, but keeps the declared methods. Each test therefore starts
-with an empty log, and the next `Configure` call can route the same methods again.
+`Reset` removes every stub, clears the request log and restores the unmatched status (see `OnUnmatched`) to the value
+it had when `StartAsync` finished configuring. The declared methods are kept. Each test therefore starts with an
+empty log and the startup unmatched status, and the next `Configure` call can route the same methods again.
 
 ## Installation
 

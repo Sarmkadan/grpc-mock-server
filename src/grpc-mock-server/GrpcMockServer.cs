@@ -33,18 +33,26 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
     private readonly StubRegistry _registry;
     private readonly RequestLog _log;
     private readonly GrpcMockOptions _options;
+    private readonly Status _startupUnmatchedStatus;
     private readonly WebApplication _app;
     private readonly Uri _baseAddress;
     private readonly List<GrpcChannel> _channels = new();
     private bool _disposed;
 
-    private GrpcMockServer(WebApplication app, Uri baseAddress, StubRegistry registry, RequestLog log, GrpcMockOptions options)
+    private GrpcMockServer(
+        WebApplication app,
+        Uri baseAddress,
+        StubRegistry registry,
+        RequestLog log,
+        GrpcMockOptions options,
+        Status startupUnmatchedStatus)
     {
         _app = app;
         _baseAddress = baseAddress;
         _registry = registry;
         _log = log;
         _options = options;
+        _startupUnmatchedStatus = startupUnmatchedStatus;
     }
 
     /// <summary>Base address the server is listening on (e.g. <c>http://127.0.0.1:54321</c>).</summary>
@@ -91,6 +99,7 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
         var log = new RequestLog(options.MaxRecordedCalls);
 
         configure(new GrpcMockBuilder(registry));
+        var startupUnmatchedStatus = registry.UnmatchedStatus;
 
         var builder = WebApplication.CreateSlimBuilder();
 
@@ -156,7 +165,7 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
         // Endpoints are built from the declared method set when the host starts, so freeze it here.
         registry.Seal();
 
-        return new GrpcMockServer(app, baseAddress, registry, log, options);
+        return new GrpcMockServer(app, baseAddress, registry, log, options, startupUnmatchedStatus);
     }
 
     /// <summary>
@@ -178,11 +187,15 @@ public sealed class GrpcMockServer : IAsyncDisposable, IDisposable
         configure(builder);
     }
 
-    /// <summary>Removes all stub definitions and clears the request log. Declared methods are kept.</summary>
+    /// <summary>
+    /// Removes all stub definitions, clears the request log and restores the unmatched status that was in effect
+    /// when <see cref="StartAsync"/> finished configuring. Declared methods are kept.
+    /// </summary>
     public void Reset()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _registry.ClearStubs();
+        _registry.UnmatchedStatus = _startupUnmatchedStatus;
         _log.Clear();
     }
 

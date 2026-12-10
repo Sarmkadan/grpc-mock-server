@@ -74,6 +74,41 @@ public class LifecycleTests
     }
 
     [Fact]
+    public async Task Reset_AfterConfigureOnUnmatched_RestoresDefaultUnmatchedStatus()
+    {
+        await using var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForUnary<StringValue, StringValue>(TestMethods.EchoUpperFullName)
+            .Respond(new StringValue { Value = "FIRST" }));
+
+        server.Configure(mock => mock.OnUnmatched(new Status(StatusCode.NotFound, "no such stub")));
+        server.Reset();
+
+        var invoker = server.CreateCallInvoker();
+        var ex = await Assert.ThrowsAsync<RpcException>(() => invoker.AsyncUnaryCall(
+            TestMethods.EchoUpper, null, new CallOptions(), new StringValue { Value = "a" }).ResponseAsync);
+
+        Assert.Equal(StatusCode.Unimplemented, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task Reset_UnmatchedStatusSetAtStartup_IsKeptAfterReset()
+    {
+        await using var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForUnary<StringValue, StringValue>(TestMethods.EchoUpperFullName)
+            .Respond(new StringValue { Value = "FIRST" })
+            .OnUnmatched(new Status(StatusCode.NotFound, "no such stub")));
+
+        server.Reset();
+
+        var invoker = server.CreateCallInvoker();
+        var ex = await Assert.ThrowsAsync<RpcException>(() => invoker.AsyncUnaryCall(
+            TestMethods.EchoUpper, null, new CallOptions(), new StringValue { Value = "a" }).ResponseAsync);
+
+        Assert.Equal(StatusCode.NotFound, ex.StatusCode);
+        Assert.Equal("no such stub", ex.Status.Detail);
+    }
+
+    [Fact]
     public async Task CreateChannel_AfterDispose_Throws()
     {
         var server = await GrpcMockServer.StartAsync(mock => mock
