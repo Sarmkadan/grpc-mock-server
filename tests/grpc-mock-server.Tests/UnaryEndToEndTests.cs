@@ -264,4 +264,27 @@ public class UnaryEndToEndTests
         Assert.Throws<GrpcMockVerificationException>(() =>
             server.Requests.VerifyNoUnmatchedCalls());
     }
+
+    [Fact]
+    public async Task RespondInSequence_TwentyConcurrentCalls_ReturnsOneAAndNineteenB()
+    {
+        await using var server = await GrpcMockServer.StartAsync(mock => mock
+            .ForUnary<StringValue, StringValue>(TestMethods.EchoUpperFullName)
+            .RespondInSequence(
+                new StringValue { Value = "A" },
+                new StringValue { Value = "B" }));
+
+        var invoker = server.CreateCallInvoker();
+        var request = new StringValue { Value = "x" };
+
+        var calls = Enumerable.Range(0, 20)
+            .Select(_ => Task.Run(async () =>
+                (await invoker.AsyncUnaryCall(TestMethods.EchoUpper, null, new CallOptions(), request)).Value))
+            .ToArray();
+
+        var values = await Task.WhenAll(calls);
+
+        Assert.Equal(1, values.Count(v => v == "A"));
+        Assert.Equal(19, values.Count(v => v == "B"));
+    }
 }
